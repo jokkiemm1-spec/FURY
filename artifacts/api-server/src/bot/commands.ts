@@ -9,6 +9,13 @@ import {
   react,
   invalidateGroupCache,
 } from "./utils";
+import {
+  addWarn,
+  getWarns,
+  clearWarns,
+  setWarnLimit,
+  getWarnLimit,
+} from "./warnings";
 import { logger } from "../lib/logger";
 
 type CommandHandler = (
@@ -30,6 +37,10 @@ const HELP_TEXT = `*🤖 Bot Commands*
 • *.everyone* [message] — Tag all group members
 • *.mute* — Mute the group (admins only chat)
 • *.unmute* — Unmute the group (everyone can chat)
+• *.warn* @user [reason] — Warn a user (auto-kicks at limit)
+• *.warns* @user — Check a user's warning count
+• *.clearwarn* @user — Clear all warnings for a user
+• *.warnlimit* <number> — Set the auto-kick threshold (default 3)
 
 *General commands:*
 • *.info* — Show group info
@@ -215,6 +226,109 @@ const commands: Record<string, CommandHandler> = {
     }
   },
 
+  async warn(sock, msg, args, jid, senderJid) {
+    if (!(await requireGroupAdmin(sock, msg, jid, senderJid))) return;
+
+    const targets = getMentionedJids(msg);
+    if (!targets.length) {
+      await reply(sock, jid, msg, "❌ Mention the user you want to warn.");
+      return;
+    }
+
+    const botJid = (sock.user?.id ?? "").split(":")[0] + "@s.whatsapp.net";
+    const reason = args.filter((a) => !a.startsWith("@")).join(" ").trim();
+
+    for (const target of targets) {
+      if (target === botJid) {
+        await reply(sock, jid, msg, "❌ You cannot warn the bot.");
+        continue;
+      }
+      if (target === senderJid) {
+        await reply(sock, jid, msg, "❌ You cannot warn yourself.");
+        continue;
+      }
+
+      const { count, limit, shouldKick } = addWarn(jid, target, reason);
+      const num = target.split("@")[0];
+
+      if (shouldKick) {
+        try {
+          await sock.groupParticipantsUpdate(jid, [target], "remove");
+          invalidateGroupCache(jid);
+          await reply(
+            sock, jid, msg,
+            `⚠️ @${num} has been warned and *auto-kicked* for reaching ${limit}/${limit} warnings.\n_Reason: ${reason || "No reason given"}_`,
+          );
+          await sock.sendMessage(jid, { mentions: [target], text: "" });
+        } catch (err) {
+          logger.error({ err }, "auto-kick after warn failed");
+          await reply(sock, jid, msg, `⚠️ @${num} hit the warn limit (${limit}) but I couldn't kick them — make sure I'm an admin.`);
+        }
+      } else {
+        await reply(
+          sock, jid, msg,
+          `⚠️ *Warning ${count}/${limit}* issued to @${num}.\n_Reason: ${reason || "No reason given"}_\n\nThey will be kicked at ${limit} warnings.`,
+        );
+      }
+    }
+  },
+
+  async warns(sock, msg, _args, jid, senderJid) {
+    if (!(await requireGroupAdmin(sock, msg, jid, senderJid))) return;
+
+    const targets = getMentionedJids(msg);
+    if (!targets.length) {
+      await reply(sock, jid, msg, "❌ Mention the user to check warnings for.");
+      return;
+    }
+
+    for (const target of targets) {
+      const { count, limit, reasons } = getWarns(jid, target);
+      const num = target.split("@")[0];
+
+      if (count === 0) {
+        await reply(sock, jid, msg, `✅ @${num} has no warnings.`);
+      } else {
+        const reasonList = reasons
+          .map((r, i) => `  ${i + 1}. ${r}`)
+          .join("\n");
+        await reply(
+          sock, jid, msg,
+          `⚠️ *@${num} — ${count}/${limit} warnings:*\n${reasonList}`,
+        );
+      }
+    }
+  },
+
+  async clearwarn(sock, msg, _args, jid, senderJid) {
+    if (!(await requireGroupAdmin(sock, msg, jid, senderJid))) return;
+
+    const targets = getMentionedJids(msg);
+    if (!targets.length) {
+      await reply(sock, jid, msg, "❌ Mention the user whose warnings you want to clear.");
+      return;
+    }
+
+    for (const target of targets) {
+      clearWarns(jid, target);
+      await reply(sock, jid, msg, `✅ Warnings cleared for @${target.split("@")[0]}.`);
+    }
+  },
+
+  async warnlimit(sock, msg, args, jid, senderJid) {
+    if (!(await requireGroupAdmin(sock, msg, jid, senderJid))) return;
+
+    const num = parseInt(args[0] ?? "", 10);
+    if (isNaN(num) || num < 1 || num > 20) {
+      const current = getWarnLimit(jid);
+      await reply(sock, jid, msg, `ℹ️ Current warn limit: *${current}*\nUsage: *.warnlimit <1-20>*`);
+      return;
+    }
+
+    setWarnLimit(jid, num);
+    await reply(sock, jid, msg, `✅ Warn limit set to *${num}*. Users will be auto-kicked after ${num} warnings.`);
+  },
+
   async info(sock, msg, _args, jid) {
     if (!isJidGroup(jid)) {
       await reply(sock, jid, msg, "❌ This command only works in groups.");
@@ -234,12 +348,15 @@ const commands: Record<string, CommandHandler> = {
       ? new Date(meta.creation * 1000).toLocaleDateString()
       : "Unknown";
 
+    const warnLimit = getWarnLimit(jid);
+
     const text =
       `*📋 Group Info*\n\n` +
       `*Name:* ${meta.subject}\n` +
       `*Members:* ${meta.participants.length}\n` +
       `*Admins:* ${admins.length}\n` +
       `*Created:* ${created}\n` +
+      `*Warn limit:* ${warnLimit}\n` +
       (meta.desc ? `*Description:* ${meta.desc}` : "");
 
     await reply(sock, jid, msg, text);
@@ -248,6 +365,7 @@ const commands: Record<string, CommandHandler> = {
 
 commands.ban = commands.kick;
 commands.tagall = commands.everyone;
+commands.clearwarns = commands.clearwarn;
 
 export async function handleCommand(
   sock: WASocket,
@@ -256,7 +374,7 @@ export async function handleCommand(
   jid: string,
 ): Promise<void> {
   const [rawCmd, ...args] = rawText.trim().split(/\s+/);
-  const cmd = rawCmd.slice(1).toLowerCase();
+  const cmd = rawCmd!.slice(1).toLowerCase();
 
   const handler = commands[cmd];
   if (!handler) return;

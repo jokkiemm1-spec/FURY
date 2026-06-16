@@ -10,6 +10,7 @@ import QRCode from "qrcode";
 import { logger } from "../lib/logger";
 import { handleCommand } from "./commands";
 import { botState } from "./state";
+import { loadWarnings, flushWarnings } from "./warnings";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -103,6 +104,14 @@ async function createConnection(): Promise<void> {
 
 export async function startBot(): Promise<void> {
   logger.info("Starting WhatsApp bot...");
+  await loadWarnings();
+
+  for (const sig of ["SIGINT", "SIGTERM"]) {
+    process.once(sig, () => {
+      flushWarnings().finally(() => process.exit(0));
+    });
+  }
+
   try {
     await createConnection();
   } catch (err) {
