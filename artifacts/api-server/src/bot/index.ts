@@ -3,6 +3,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   isJidGroup,
+  type proto,
 } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
 import pino from "pino";
@@ -18,6 +19,28 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const AUTH_DIR = path.resolve(__dirname, "../../auth_info_baileys");
 
 const baileysLogger = pino({ level: "silent" });
+
+function extractText(m: proto.IMessage | null | undefined): string {
+  if (!m) return "";
+
+  // Direct text — use || so empty strings fall through
+  if (m.conversation) return m.conversation;
+  if (m.extendedTextMessage?.text) return m.extendedTextMessage.text;
+
+  // Wrapper types — recursively unwrap
+  if (m.ephemeralMessage?.message) return extractText(m.ephemeralMessage.message);
+  if (m.viewOnceMessage?.message) return extractText(m.viewOnceMessage.message);
+  if (m.viewOnceMessageV2Extension?.message) return extractText(m.viewOnceMessageV2Extension.message);
+  if (m.documentWithCaptionMessage?.message) return extractText(m.documentWithCaptionMessage.message);
+  if (m.editedMessage?.message) return extractText(m.editedMessage.message);
+
+  // Captions
+  if (m.imageMessage?.caption) return m.imageMessage.caption;
+  if (m.videoMessage?.caption) return m.videoMessage.caption;
+  if (m.documentMessage?.caption) return m.documentMessage.caption;
+
+  return "";
+}
 
 async function createConnection(): Promise<void> {
   const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
@@ -77,30 +100,24 @@ async function createConnection(): Promise<void> {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    logger.info({ type, count: messages.length }, "messages.upsert fired");
+    if (type !== "notify") return;
 
     for (const msg of messages) {
-      const jid = msg.key.remoteJid ?? "(none)";
-      const fromMe = msg.key.fromMe;
-      const hasMessage = !!msg.message;
-
-      logger.info({ jid, fromMe, hasMessage, type }, "raw message received");
-
       if (msg.key.fromMe) continue;
       if (!msg.message) continue;
-      if (!msg.key.remoteJid) continue;
 
-      const text =
-        msg.message.conversation ??
-        msg.message.extendedTextMessage?.text ??
-        msg.message.imageMessage?.caption ??
-        msg.message.videoMessage?.caption ??
-        "";
+      const jid = msg.key.remoteJid;
+      if (!jid) continue;
+      if (!isJidGroup(jid)) continue;
 
-      logger.info({ jid, text: text.slice(0, 80), isGroup: isJidGroup(jid) }, "message text extracted");
+      const text = extractText(msg.message);
+
+      logger.info(
+        { jid, text: text.slice(0, 60), keys: Object.keys(msg.message) },
+        "group message",
+      );
 
       if (!text.startsWith(".")) continue;
-      if (!isJidGroup(jid)) continue;
 
       await handleCommand(sock, msg, text, jid);
     }
