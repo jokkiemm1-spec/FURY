@@ -16,7 +16,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const AUTH_DIR = path.resolve(__dirname, "../../auth_info_baileys");
+const STORAGE_DIR = process.env["BOT_STORAGE_DIR"] ?? path.resolve(__dirname, "../../");
+const AUTH_DIR = path.join(STORAGE_DIR, "auth_info_baileys");
 
 const baileysLogger = pino({ level: "silent" });
 

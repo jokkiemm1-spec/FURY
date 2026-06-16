@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import { logger } from "../lib/logger";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DATA_FILE = path.resolve(__dirname, "../../data/warnings.json");
+const STORAGE_DIR = process.env["BOT_STORAGE_DIR"] ?? path.resolve(__dirname, "../../");
+const DATA_FILE = path.join(STORAGE_DIR, "data", "warnings.json");
 
 const DEFAULT_WARN_LIMIT = 3;
 
