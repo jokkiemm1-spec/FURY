@@ -6,8 +6,10 @@ import makeWASocket, {
 } from "@whiskeysockets/baileys";
 import { Boom } from "@hapi/boom";
 import pino from "pino";
+import QRCode from "qrcode";
 import { logger } from "../lib/logger";
 import { handleCommand } from "./commands";
+import { botState } from "./state";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -25,7 +27,7 @@ async function createConnection(): Promise<void> {
   const sock = makeWASocket({
     version,
     auth: state,
-    printQRInTerminal: true,
+    printQRInTerminal: false,
     logger: baileysLogger,
     browser: ["WhatsApp Bot", "Chrome", "1.0.0"],
     markOnlineOnConnect: false,
@@ -33,19 +35,25 @@ async function createConnection(): Promise<void> {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("connection.update", (update) => {
+  sock.ev.on("connection.update", async (update) => {
     const { connection, lastDisconnect, qr } = update;
 
     if (qr) {
-      logger.info(
-        "📱 Scan the QR code above with your WhatsApp to connect the bot.",
-      );
+      try {
+        botState.qrDataUrl = await QRCode.toDataURL(qr, { scale: 6 });
+        botState.status = "waiting_qr";
+        logger.info("QR code generated — visit /api/qr to scan it.");
+      } catch (err) {
+        logger.error({ err }, "Failed to generate QR data URL");
+      }
     }
 
     if (connection === "close") {
       const reason = (lastDisconnect?.error as Boom)?.output?.statusCode;
       const shouldReconnect = reason !== DisconnectReason.loggedOut;
 
+      botState.status = "disconnected";
+      botState.qrDataUrl = null;
       logger.warn({ reason }, "Connection closed");
 
       if (shouldReconnect) {
@@ -57,6 +65,9 @@ async function createConnection(): Promise<void> {
         );
       }
     } else if (connection === "open") {
+      botState.status = "connected";
+      botState.qrDataUrl = null;
+      botState.connectedUser = sock.user?.id ?? null;
       logger.info(
         { user: sock.user?.id },
         "✅ WhatsApp bot connected successfully!",
