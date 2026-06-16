@@ -77,14 +77,18 @@ async function createConnection(): Promise<void> {
   });
 
   sock.ev.on("messages.upsert", async ({ messages, type }) => {
-    if (type !== "notify") return;
+    logger.info({ type, count: messages.length }, "messages.upsert fired");
 
     for (const msg of messages) {
+      const jid = msg.key.remoteJid ?? "(none)";
+      const fromMe = msg.key.fromMe;
+      const hasMessage = !!msg.message;
+
+      logger.info({ jid, fromMe, hasMessage, type }, "raw message received");
+
       if (msg.key.fromMe) continue;
       if (!msg.message) continue;
-
-      const jid = msg.key.remoteJid;
-      if (!jid) continue;
+      if (!msg.key.remoteJid) continue;
 
       const text =
         msg.message.conversation ??
@@ -93,8 +97,9 @@ async function createConnection(): Promise<void> {
         msg.message.videoMessage?.caption ??
         "";
 
-      if (!text.startsWith(".")) continue;
+      logger.info({ jid, text: text.slice(0, 80), isGroup: isJidGroup(jid) }, "message text extracted");
 
+      if (!text.startsWith(".")) continue;
       if (!isJidGroup(jid)) continue;
 
       await handleCommand(sock, msg, text, jid);
